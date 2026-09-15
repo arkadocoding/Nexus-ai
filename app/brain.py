@@ -3,7 +3,7 @@ brain.py
 
 The core orchestration logic for NEXUS.
 
-V5.5B introduces structured evaluation.
+V5.5D introduces recovery-policy integration.
 
 Flow:
 
@@ -17,6 +17,8 @@ Flow:
         ↓
     EVALUATE
         ↓
+    RECOVERY
+        ↓
      RESPOND
 
 Brain coordinates the system.
@@ -26,6 +28,9 @@ Planner decides WHAT should happen.
 Executor carries out the plan.
 
 Evaluator judges the execution result.
+
+RecoveryPolicy decides whether another
+recovery attempt is allowed.
 
 Tools perform the actual actions.
 """
@@ -38,6 +43,7 @@ from app.evaluation import Evaluation, Evaluator
 from app.executor import ExecutionRecord, Executor
 from app.memory import Memory
 from app.planner import Planner
+from app.recovery import RecoveryPolicy
 from app.tools import (
     ToolRegistry,
     create_default_registry,
@@ -49,8 +55,8 @@ class AgentState:
     """
     Stores the state of one NEXUS execution.
 
-    V5.5B adds structured evaluation while
-    preserving the existing execution history.
+    V5.5D keeps the existing execution state and
+    prepares Brain for bounded recovery.
     """
 
     user_message: str
@@ -102,6 +108,10 @@ class Brain:
     Evaluator:
         Evaluates execution results.
 
+    RecoveryPolicy:
+        Controls whether recovery attempts
+        are allowed.
+
     Tools:
         Perform individual capabilities.
     """
@@ -134,10 +144,17 @@ class Brain:
             self.tools
         )
 
-        # V5.5B:
-        # Evaluator now becomes part of the
-        # real Brain execution pipeline.
         self.evaluator = Evaluator()
+
+        # V5.5D:
+        # RecoveryPolicy is now owned by Brain.
+        #
+        # It does not perform recovery yet.
+        # It only controls whether recovery
+        # attempts are allowed.
+        self.recovery_policy = RecoveryPolicy(
+            max_retries=2
+        )
 
         self.last_state: AgentState | None = None
 
@@ -148,7 +165,7 @@ class Brain:
         """
         Run one complete NEXUS agent cycle.
 
-        V5.5B:
+        V5.5D:
 
         User
         ↓
@@ -160,7 +177,12 @@ class Brain:
         ↓
         Evaluator
         ↓
+        Recovery Policy
+        ↓
         Response
+
+        Actual automatic replanning is intentionally
+        reserved for the next recovery milestone.
         """
 
         state = AgentState(
@@ -280,6 +302,22 @@ class Brain:
             )
 
             # =================================================
+            # RECOVERY POLICY
+            # =================================================
+
+            # V5.5D does not automatically retry.
+            #
+            # It verifies that Brain can ask the
+            # RecoveryPolicy whether recovery is allowed.
+            #
+            # Actual recovery/replanning will be introduced
+            # in the next milestone.
+
+            self._check_recovery_permission(
+                evaluation
+            )
+
+            # =================================================
             # RESPONSE
             # =================================================
 
@@ -386,6 +424,24 @@ class Brain:
             f"{evaluation.reason}"
         )
 
+    def _check_recovery_permission(
+        self,
+        evaluation: Evaluation,
+    ) -> bool:
+        """
+        Ask RecoveryPolicy whether another attempt
+        would currently be allowed.
+
+        V5.5D only checks the policy.
+
+        It does not perform another execution.
+        """
+
+        return self.recovery_policy.can_retry(
+            retry_count=0,
+            recoverable=evaluation.recoverable,
+        )
+
     # =====================================================
     # RESPONSE
     # =====================================================
@@ -477,7 +533,7 @@ unless the user asks.
         """
         Compatibility decision method.
 
-        V5.5B runtime no longer depends on this method.
+        V5.5D runtime no longer depends on this method.
 
         Planner is now the real planning layer.
         """
