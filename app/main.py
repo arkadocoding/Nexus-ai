@@ -203,7 +203,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--session", default="default", help="Session ID (default: 'default').")
     parser.add_argument("--preset", default="default", help="Workflow preset (default, research, coder, tutor, notes, jarvis).")
     parser.add_argument("--voice", action="store_true", help="Speak responses using local TTS if available.")
-    parser.add_argument("--briefing", action="store_true", help="Print a JARVIS system briefing on startup.")
+    parser.add_argument("--briefing", action="store_true", help="Print a NEXUS system briefing on startup.")
     parser.add_argument("--no-stream", action="store_true", help="Disable live token streaming in CLI.")
     parser.add_argument("--no-persist", action="store_true", help="Disable SQLite persistence.")
     parser.add_argument("--trace", action="store_true", help="Print execution trace after responses.")

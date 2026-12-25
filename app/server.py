@@ -85,7 +85,7 @@ _WEB_UI_HTML = """<!doctype html>
   <form id="form">
     <button type="button" class="ghost" id="mic" title="Voice input">&#127908;</button>
     <button type="button" class="ghost" id="tts" title="Toggle voice replies">&#128264; Off</button>
-    <input id="prompt" placeholder="Ask NEXUS / JARVIS anything..." autocomplete="off" />
+    <input id="prompt" placeholder="Ask NEXUS anything..." autocomplete="off" />
     <button type="submit" id="send">Send</button>
   </form>
 </main>
