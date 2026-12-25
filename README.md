@@ -1,34 +1,51 @@
 # NEXUS
 
-Production-grade modular Python AI agent with **zero extra runtime bloat** (`openai`, `python-dotenv`, `pytest`).
+Lightweight, free, open-source Python AI agent with **native tool calling**, **bounded recovery**, **streaming**, **persistent SQLite memory**, **presets**, **CLI**, and **Web UI**.
+
+## 30-Second Quick Start
+
+```bash
+git clone https://github.com/arkadocoding/Nexus-ai.git
+cd Nexus-ai
+pip install -e .
+cp .env.example .env   # set OPENAI_API_KEY (or use free Ollama below)
+nexus
+```
+
+### Run 100% Free with Local Ollama (no API cost)
+```bash
+export OPENAI_API_KEY=ollama
+export OPENAI_BASE_URL=http://localhost:11434/v1
+export NEXUS_MODEL=llama3.1
+nexus
+```
+Also works with **Groq**, **OpenRouter**, **LM Studio**, or any OpenAI-compatible endpoint via `OPENAI_BASE_URL`.
+
+### One-Line Docker
+```bash
+docker build -t nexus-ai . && docker run -p 8000:8000 -e OPENAI_API_KEY=your_key nexus-ai
+```
+
+## Presets & Usage
+
+| Command | Purpose |
+| --- | --- |
+| `nexus` | Interactive streaming CLI (`/help`, `/preset`, `/tools`, `/trace`, `/memory`, `/search`, `/notes`, `/export`) |
+| `nexus --preset research` | Web & notes researcher (`web_fetch` + `memory_notes`) |
+| `nexus --preset coder` | Workspace coding helper (`workspace_files` + `shell`) |
+| `nexus --preset tutor` | Step-by-step teacher (`calculator` + `memory_notes`) |
+| `nexus --preset notes` | Personal second-brain organizer |
+| `nexus --once "25 * 17" --trace` | Single-shot execution with trace |
+| `nexus --serve --port 8000` | Start streaming Web UI + REST API (`/`, `/api/chat`, `/api/chat/stream`, `/health`) |
+| `python -m app.benchmark` | Run offline agent evaluation suite |
+| `PYTHONPATH=. python -m pytest -v` | Run test suite |
 
 ## Architecture
 
-- **Dual-Mode Orchestrator ([`app/brain.py`](app/brain.py))**
-  - **`native` mode**: Low-token OpenAI function-calling loop (`generate_with_tools`) with token usage accounting, retries, and duplicate-failure loop guard.
-  - **`planner` mode**: Structured `PLAN → EXECUTE → OBSERVE → EVALUATE → RECOVER/REPLAN → RESPOND` loop for any `generate(prompt) -> str` LLM backend.
-  - **`auto` mode** (default): Picks `native` when supported, else `planner`.
-- **Multi-Provider LLM Adapter ([`app/llm.py`](app/llm.py))**: Supports OpenAI and any OpenAI-compatible endpoint via `OPENAI_BASE_URL` (OpenRouter, Groq, Ollama, LM Studio, etc.) with token accounting.
-- **Tools ([`app/tools.py`](app/tools.py))**:
-  - `calculator` — Safe AST math (`+`, `-`, `*`, `/`, `//`, `%`, `**`), no `eval()`.
-  - `current_datetime` — UTC / IANA timezone-aware clock.
-  - `memory_notes` — Persistent long-term notes CRUD + search.
-  - `workspace_files` — Sandboxed `list`, `read`, `write`, `replace`, `search`, `delete` (blocks path traversal).
-  - `web_fetch` — SSRF-guarded HTTP(S) GET with HTML→text extraction.
-  - `shell` — Opt-in (`NEXUS_ALLOW_SHELL=true`) workspace-scoped subprocess runner.
-- **Persistent Memory ([`app/memory.py`](app/memory.py))**: SQLite multi-session history, long-term notes, keyword search, export/delete, and token-budget context windowing.
-- **HTTP API + Web UI ([`app/server.py`](app/server.py))**: Zero-dep `ThreadingHTTPServer` serving `/`, `/health`, `/api/chat`, `/api/tools`, `/api/sessions`, and `/api/notes`.
-- **Offline Benchmarks ([`app/benchmark.py`](app/benchmark.py))**: Deterministic agent eval suite (`python -m app.benchmark`).
+- **Dual-Mode Brain ([`app/brain.py`](app/brain.py))**: `auto` mode uses native function calling + token streaming (`generate_with_tools` / `stream_with_tools`) and falls back to `PLAN → EXECUTE → EVALUATE → RECOVER/REPLAN → RESPOND` for any `generate(prompt) -> str` LLM.
+- **Built-in Tools ([`app/tools.py`](app/tools.py))**: Safe AST `calculator` (no `eval()`), `current_datetime`, `memory_notes`, sandboxed `workspace_files` (`list`, `read`, `write`, `replace`, `search`, `delete`), SSRF-guarded `web_fetch`, and opt-in `shell`.
+- **Persistent Memory ([`app/memory.py`](app/memory.py))**: Multi-session SQLite history, long-term notes, keyword search, export/delete, and token-budget windowing.
 
-## Quick Start
+## License
 
-```bash
-pip install -r requirements.txt
-cp .env.example .env  # set OPENAI_API_KEY
-```
-
-- **Interactive CLI**: `python -m app.main` (`/help`, `/tools`, `/trace`, `/memory`, `/search`, `/notes`, `/export`, `/new`, `/sessions`, `/clear`, `/config`)
-- **Single-shot**: `python -m app.main --once "What is 25 * 17?" --trace`
-- **Web UI + API**: `python -m app.main --serve --port 8000`
-- **Benchmarks**: `PYTHONPATH=. python -m app.benchmark`
-- **Tests**: `PYTHONPATH=. python -m pytest -v`
+MIT — Created by **Dinesh Mishr aka Arka** ([@arkadocoding](https://github.com/arkadocoding)).

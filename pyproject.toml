@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexus-ai-agent"
+version = "0.2.0"
+description = "Dual-mode, lightweight Python AI agent with native tool calling, bounded recovery, persistent SQLite memory, CLI, and Web UI."
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Dinesh Mishr (arkadocoding)" }]
+requires-python = ">=3.10"
+dependencies = [
+    "openai>=1.0.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+
+[project.scripts]
+nexus = "app.main:main"
+
+[tool.setuptools.packages.find]
+include = ["app*"]

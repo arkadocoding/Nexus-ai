@@ -192,3 +192,95 @@ class OpenAIClient:
             tool_calls=tool_calls,
             usage=usage,
         )
+
+    def stream_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        system_prompt: str | None = None,
+        on_token: Any | None = None,
+    ) -> LLMResponse:
+        """Stream a Chat Completions turn, invoking ``on_token(chunk)`` for text deltas."""
+        payload_messages: list[dict[str, Any]] = []
+        effective_system = system_prompt or self.instructions
+        if effective_system:
+            payload_messages.append({"role": "system", "content": effective_system})
+        payload_messages.extend(messages)
+
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": payload_messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if tools:
+            kwargs["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": schema["name"],
+                        "description": schema.get("description", ""),
+                        "parameters": schema.get(
+                            "parameters",
+                            {"type": "object", "properties": {}},
+                        ),
+                    },
+                }
+                for schema in tools
+            ]
+            kwargs["tool_choice"] = "auto"
+
+        content_parts: list[str] = []
+        tc_buffers: dict[int, dict[str, str]] = {}
+        usage = TokenUsage()
+
+        stream = self.client.chat.completions.create(**kwargs)
+        for chunk in stream:
+            usage_obj = getattr(chunk, "usage", None)
+            if usage_obj is not None:
+                usage = TokenUsage(
+                    input_tokens=int(getattr(usage_obj, "prompt_tokens", 0) or 0),
+                    output_tokens=int(getattr(usage_obj, "completion_tokens", 0) or 0),
+                )
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            delta = getattr(choices[0], "delta", None)
+            if delta is None:
+                continue
+
+            text_delta = getattr(delta, "content", None)
+            if isinstance(text_delta, str) and text_delta:
+                content_parts.append(text_delta)
+                if callable(on_token):
+                    on_token(text_delta)
+
+            for raw_tc in getattr(delta, "tool_calls", None) or []:
+                idx = int(getattr(raw_tc, "index", 0) or 0)
+                buf = tc_buffers.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                tc_id = getattr(raw_tc, "id", None)
+                if tc_id:
+                    buf["id"] = str(tc_id)
+                fn = getattr(raw_tc, "function", None)
+                if fn is not None:
+                    if getattr(fn, "name", None):
+                        buf["name"] += str(fn.name)
+                    if getattr(fn, "arguments", None):
+                        buf["arguments"] += str(fn.arguments)
+
+        self.last_usage = usage
+        tool_calls = [
+            ToolCall(
+                id=buf["id"],
+                name=buf["name"],
+                arguments=_parse_arguments(buf["arguments"]),
+            )
+            for _, buf in sorted(tc_buffers.items())
+            if buf["name"]
+        ]
+        return LLMResponse(
+            content="".join(content_parts).strip(),
+            tool_calls=tool_calls,
+            usage=usage,
+        )

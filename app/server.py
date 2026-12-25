@@ -150,17 +150,44 @@ document.getElementById("form").onsubmit = async (e) => {
   if (!text) return;
   input.value = "";
   addMsg("user", text);
+  const botDiv = document.createElement("div");
+  botDiv.className = "msg assistant";
+  botDiv.textContent = "";
+  chatEl.appendChild(botDiv);
   document.getElementById("send").disabled = true;
   try {
-    const res = await j("/api/chat", {
+    const resp = await fetch("/api/chat/stream", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({message: text, session_id: currentSession})
     });
-    addMsg("assistant", res.response || res.error || "(empty)", res);
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      const frames = buf.split("\n\n");
+      buf = frames.pop() || "";
+      for (const frame of frames) {
+        const lines = frame.split("\n");
+        const ev = (lines.find(l => l.startsWith("event:")) || "").slice(6).trim();
+        const dataLine = (lines.find(l => l.startsWith("data:")) || "").slice(5).trim();
+        if (!dataLine) continue;
+        const payload = JSON.parse(dataLine);
+        if (ev === "token") {
+          botDiv.textContent += payload.token || "";
+          chatEl.scrollTop = chatEl.scrollHeight;
+        } else if (ev === "done") {
+          botDiv.remove();
+          addMsg("assistant", payload.response || "(empty)", payload);
+        }
+      }
+    }
     loadSidebar();
   } catch (err) {
-    addMsg("assistant", "Error: " + err);
+    botDiv.textContent = "Error: " + err;
   } finally {
     document.getElementById("send").disabled = false;
     input.focus();
@@ -262,6 +289,47 @@ def create_server(
             payload = self._read_json()
             if payload is None:
                 self._send_json({"error": "Invalid JSON body"}, status=HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/chat/stream":
+                message = payload.get("message")
+                if not isinstance(message, str) or not message.strip():
+                    self._send_json(
+                        {"error": "'message' must be a non-empty string"},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                session_id = payload.get("session_id")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+
+                def _send_sse(event: str, data: Any) -> None:
+                    frame = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+                    self.wfile.write(frame.encode("utf-8"))
+                    self.wfile.flush()
+
+                with lock:
+                    if isinstance(session_id, str) and session_id.strip():
+                        brain.memory.switch_session(session_id.strip())
+                    reply = brain.handle_message(
+                        message.strip(),
+                        on_token=lambda tok: _send_sse("token", {"token": tok}),
+                    )
+                    state = brain.last_state
+                    _send_sse(
+                        "done",
+                        {
+                            "response": reply,
+                            "session_id": brain.memory.session_id,
+                            "mode": state.mode if state else "planner",
+                            "evaluation": state.evaluation if state else "",
+                            "retry_count": state.retry_count if state else 0,
+                            "usage": state.usage if state else {},
+                            "trace": state.trace if state else [],
+                        },
+                    )
                 return
 
             if path == "/api/chat":

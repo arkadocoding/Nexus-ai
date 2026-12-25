@@ -10,6 +10,9 @@ __pycache__/
 .venv/
 venv/
 ENV/
+*.egg-info/
+dist/
+build/
 
 # Test / tooling
 .pytest_cache/

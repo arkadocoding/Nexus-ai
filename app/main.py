@@ -13,6 +13,7 @@ from app.brain import AgentState, Brain
 from app.config import NexusConfig, load_config
 from app.llm import OpenAIClient
 from app.memory import Memory
+from app.presets import get_preset, list_presets
 from app.tools import create_default_registry
 
 __all__ = [
@@ -26,6 +27,7 @@ __all__ = [
 _HELP_TEXT = """Available commands:
   /help             Show this help message
   /tools            List registered tools and their parameters
+  /preset [name]    Show or switch workflow preset (default, research, coder, tutor, notes)
   /trace            Show the execution trace + token usage for the last turn
   /memory           Show active session message count and recent turns
   /search <query>   Search conversation history across all sessions
@@ -44,8 +46,10 @@ def build_brain(
     llm_client: Any,
     session_id: str = "default",
     persist: bool = True,
+    preset: str = "default",
     on_event: Any | None = None,
 ) -> Brain:
+    chosen = get_preset(preset)
     db_path = config.db_path if persist else None
     memory = Memory(
         db_path=db_path,
@@ -56,8 +60,11 @@ def build_brain(
     registry = create_default_registry(
         memory=memory,
         workspace_dir=config.workspace_dir,
-        allow_web_fetch=config.allow_web_fetch,
-        allow_shell=config.allow_shell,
+        allow_web_fetch=config.allow_web_fetch and chosen.enable_web_fetch,
+        allow_shell=config.allow_shell or chosen.enable_shell,
+    )
+    system_prompt = (
+        chosen.system_prompt if preset != "default" else config.system_prompt
     )
     return Brain(
         llm_client=llm_client,
@@ -68,7 +75,7 @@ def build_brain(
         max_steps=config.max_steps,
         max_context_messages=config.max_context_messages,
         max_context_tokens=config.max_context_tokens,
-        system_prompt=config.system_prompt,
+        system_prompt=system_prompt,
         on_event=on_event,
     )
 
@@ -131,6 +138,17 @@ def handle_slash_command(
         return True, _HELP_TEXT
     if command == "/tools":
         return True, brain.tools.format_for_prompt()
+    if command == "/preset":
+        if not arg:
+            return True, "\n".join(
+                f"- {p.name}: {p.description}" for p in list_presets()
+            )
+        try:
+            chosen = get_preset(arg)
+        except ValueError as err:
+            return True, str(err)
+        brain.system_prompt = chosen.system_prompt
+        return True, f"Switched preset to '{chosen.name}': {chosen.description}"
     if command == "/trace":
         return True, format_trace(brain.last_state)
     if command == "/memory":
@@ -183,6 +201,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="NEXUS AI Agent CLI & Server")
     parser.add_argument("--once", metavar="PROMPT", help="Run a single prompt and exit.")
     parser.add_argument("--session", default="default", help="Session ID (default: 'default').")
+    parser.add_argument("--preset", default="default", help="Workflow preset (default, research, coder, tutor, notes).")
+    parser.add_argument("--no-stream", action="store_true", help="Disable live token streaming in CLI.")
     parser.add_argument("--no-persist", action="store_true", help="Disable SQLite persistence.")
     parser.add_argument("--trace", action="store_true", help="Print execution trace after responses.")
     parser.add_argument("--serve", action="store_true", help="Start HTTP API + Web UI server.")
@@ -203,11 +223,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    try:
+        chosen_preset = get_preset(args.preset)
+    except ValueError as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
+
     llm_client = OpenAIClient(
         api_key=config.api_key,
         model=config.model,
         base_url=config.base_url,
-        instructions=config.system_prompt,
+        instructions=chosen_preset.system_prompt if args.preset != "default" else config.system_prompt,
         timeout_seconds=config.timeout_seconds,
     )
     brain = build_brain(
@@ -215,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         llm_client=llm_client,
         session_id=args.session,
         persist=not args.no_persist,
+        preset=args.preset,
     )
 
     try:
@@ -223,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
 
             server = create_server(brain, config, host=args.host, port=args.port)
             host, port = server.server_address[:2]
-            print(f"NEXUS server running at http://{host}:{port} (model={config.model}, mode={config.agent_mode})")
+            print(f"NEXUS server running at http://{host}:{port} (model={config.model}, preset={chosen_preset.name})")
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
@@ -241,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         print(
-            f"NEXUS ready (model={config.model}, mode={config.agent_mode}, session={brain.memory.session_id}). "
+            f"NEXUS ready (model={config.model}, preset={chosen_preset.name}, session={brain.memory.session_id}). "
             "Type '/help' or 'exit'.\n"
         )
         while True:
@@ -261,8 +288,24 @@ def main(argv: list[str] | None = None) -> int:
                 if output:
                     print(f"{output}\n")
                 continue
-            response = brain.handle_message(stripped)
-            print(f"NEXUS: {response}\n")
+
+            if not args.no_stream and brain._use_native_mode():
+                print("NEXUS: ", end="", flush=True)
+                streamed_any = False
+
+                def _print_tok(chunk: str) -> None:
+                    nonlocal streamed_any
+                    streamed_any = True
+                    print(chunk, end="", flush=True)
+
+                response = brain.handle_message(stripped, on_token=_print_tok)
+                if not streamed_any:
+                    print(response, end="")
+                print("\n")
+            else:
+                response = brain.handle_message(stripped)
+                print(f"NEXUS: {response}\n")
+
             if args.trace:
                 print(f"{format_trace(brain.last_state)}\n")
     finally:

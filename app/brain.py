@@ -109,7 +109,12 @@ class Brain:
             except Exception:
                 pass
 
-    def handle_message(self, user_message: str) -> str:
+    def handle_message(
+        self,
+        user_message: str,
+        *,
+        on_token: Callable[[str], None] | None = None,
+    ) -> str:
         """Run one complete NEXUS agent cycle."""
         use_native = self._use_native_mode()
         state = AgentState(
@@ -119,9 +124,11 @@ class Brain:
         self.last_state = state
 
         if use_native:
-            response = self._handle_native(user_message, state)
+            response = self._handle_native(user_message, state, on_token=on_token)
         else:
             response = self._handle_planner(user_message, state)
+            if callable(on_token) and response:
+                on_token(response)
 
         state.final_response = response
         self._emit({"stage": "respond", "mode": state.mode, "length": len(response)})
@@ -132,7 +139,13 @@ class Brain:
     # MODE 1: NATIVE TOOL-CALLING LOOP (LOW-TOKEN, FAST)
     # =====================================================
 
-    def _handle_native(self, user_message: str, state: AgentState) -> str:
+    def _handle_native(
+        self,
+        user_message: str,
+        state: AgentState,
+        *,
+        on_token: Callable[[str], None] | None = None,
+    ) -> str:
         recent_messages = self.memory.get_recent_messages(
             limit=self.max_context_messages,
             max_tokens=self.max_context_tokens,
@@ -156,13 +169,24 @@ class Brain:
         seen_failures: set[str] = set()
         step_counter = 0
 
+        stream_fn = getattr(self.llm_client, "stream_with_tools", None)
+        use_stream = callable(on_token) and callable(stream_fn)
+
         for turn in range(1, self.max_steps + 1):
             try:
-                llm_resp = self.llm_client.generate_with_tools(
-                    messages,
-                    tool_schemas if tool_schemas else None,
-                    system_prompt=system,
-                )
+                if use_stream:
+                    llm_resp = stream_fn(
+                        messages,
+                        tool_schemas if tool_schemas else None,
+                        system_prompt=system,
+                        on_token=on_token,
+                    )
+                else:
+                    llm_resp = self.llm_client.generate_with_tools(
+                        messages,
+                        tool_schemas if tool_schemas else None,
+                        system_prompt=system,
+                    )
             except Exception as error:
                 state.evaluation = f"FAILED: LLM error: {error}"
                 self._emit({"stage": "error", "turn": turn, "error": str(error)})

@@ -190,3 +190,54 @@ def test_offline_benchmark_suite_passes() -> None:
     report = run_benchmarks()
     assert report["passed"] == report["total"]
     assert report["pass_rate"] == 1.0
+
+
+def test_presets_and_streaming_sse(monkeypatch, tmp_path) -> None:
+    from app.main import build_brain, handle_slash_command
+    from app.presets import get_preset
+
+    assert "research" in get_preset("research").name
+
+    class StreamFakeLLM(FakeNativeLLM):
+        def stream_with_tools(self, messages, tools=None, *, system_prompt=None, on_token=None):
+            for tok in ["Hello ", "NEXUS!"]:
+                if on_token:
+                    on_token(tok)
+            return LLMResponse(content="Hello NEXUS!", usage=TokenUsage(12, 4))
+
+    monkeypatch.setenv("NEXUS_DB_PATH", str(tmp_path / "s.db"))
+    monkeypatch.setenv("NEXUS_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    config = load_config(load_env_file=False)
+
+    brain = build_brain(config, llm_client=StreamFakeLLM([]), preset="coder")
+    assert brain.tools.get("shell") is not None
+
+    handled, out = handle_slash_command("/preset tutor", brain, config)
+    assert handled is True and "tutor" in (out or "")
+
+    tokens: list[str] = []
+    reply = brain.handle_message("hi", on_token=tokens.append)
+    assert reply == "Hello NEXUS!"
+    assert tokens == ["Hello ", "NEXUS!"]
+
+    server = create_server(brain, config, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/chat/stream",
+            data=json.dumps({"message": "stream"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        body = urllib.request.urlopen(req).read().decode("utf-8")
+        assert "event: token" in body
+        assert "event: done" in body
+        assert "Hello NEXUS!" in body
+    finally:
+        server.shutdown()
+        server.server_close()
+        brain.memory.close()
+
