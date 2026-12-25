@@ -1,89 +1,274 @@
 """
-This is the entry point for NEXUS. It:
-1. Creates an LLM client that talks to OpenAI.
-2. Passes that client into the Brain.
-3. Runs a simple command-line chat loop so you can talk to NEXUS.
-
-No API key is written in this file. It is read from an environment
-variable at runtime, so the real key never ends up in the codebase.
+Entry point, interactive CLI, and HTTP server launcher for NEXUS.
 """
 
-import os
+from __future__ import annotations
 
-from openai import OpenAI
+import argparse
+import json
+import sys
+from typing import Any
 
-from app.brain import Brain
+from app.brain import AgentState, Brain
+from app.config import NexusConfig, load_config
+from app.llm import OpenAIClient
+from app.memory import Memory
+from app.tools import create_default_registry
+
+__all__ = [
+    "OpenAIClient",
+    "build_brain",
+    "format_trace",
+    "handle_slash_command",
+    "main",
+]
+
+_HELP_TEXT = """Available commands:
+  /help             Show this help message
+  /tools            List registered tools and their parameters
+  /trace            Show the execution trace + token usage for the last turn
+  /memory           Show active session message count and recent turns
+  /search <query>   Search conversation history across all sessions
+  /notes            List saved long-term notes
+  /export           Export active session as JSON
+  /clear            Clear messages in the current session
+  /new <session>    Switch to a new or existing session
+  /sessions         List all saved sessions
+  /config           Show active runtime configuration
+  exit | quit       Quit NEXUS"""
 
 
-class OpenAIClient:
-    """
-    A small wrapper around the OpenAI SDK.
-
-    Brain doesn't know or care which LLM provider we use - it just
-    calls generate(message) and expects a string back.
-    """
-
-    def __init__(self, api_key: str, model: str) -> None:
-        """
-        Args:
-            api_key: The OpenAI API key.
-            model: The OpenAI model to use.
-        """
-        self.client = OpenAI(api_key=api_key)
-        self.model = model
-
-    def generate(self, message: str) -> str:
-        """
-        Sends a message to the OpenAI API and returns the response.
-        """
-        response = self.client.responses.create(
-            model=self.model,
-            input=message,
-        )
-
-        return response.output_text
-
-
-def main() -> None:
-    """
-    Sets up NEXUS and runs a simple command-line chat loop.
-    """
-
-    # Read the API key from an environment variable.
-    api_key = os.environ.get("OPENAI_API_KEY")
-
-    if not api_key:
-        print(
-            "Error: OPENAI_API_KEY environment variable is not set.\n"
-            "Set it before running NEXUS."
-        )
-        return
-
-    # Read the model from an environment variable.
-    model = os.environ.get("NEXUS_MODEL", "gpt-4o-mini")
-
-    # Create the LLM client and give it to the Brain.
-    llm_client = OpenAIClient(
-        api_key=api_key,
-        model=model,
+def build_brain(
+    config: NexusConfig,
+    *,
+    llm_client: Any,
+    session_id: str = "default",
+    persist: bool = True,
+    on_event: Any | None = None,
+) -> Brain:
+    db_path = config.db_path if persist else None
+    memory = Memory(
+        db_path=db_path,
+        session_id=session_id,
+        max_messages=config.max_context_messages,
+        max_context_tokens=config.max_context_tokens,
+    )
+    registry = create_default_registry(
+        memory=memory,
+        workspace_dir=config.workspace_dir,
+        allow_web_fetch=config.allow_web_fetch,
+        allow_shell=config.allow_shell,
+    )
+    return Brain(
+        llm_client=llm_client,
+        memory=memory,
+        tool_registry=registry,
+        mode=config.agent_mode,
+        max_retries=config.max_retries,
+        max_steps=config.max_steps,
+        max_context_messages=config.max_context_messages,
+        max_context_tokens=config.max_context_tokens,
+        system_prompt=config.system_prompt,
+        on_event=on_event,
     )
 
-    brain = Brain(llm_client=llm_client)
 
-    print("NEXUS is ready. Type 'exit' to quit.\n")
+def format_trace(state: AgentState | None) -> str:
+    if state is None:
+        return "No execution trace recorded yet."
+    lines = [
+        f"Mode: {state.mode}",
+        f"Request: {state.user_message}",
+        f"Retries: {state.retry_count}",
+        f"Tokens: {state.usage.get('total_tokens', 0)} (in={state.usage.get('input_tokens', 0)}, out={state.usage.get('output_tokens', 0)})",
+        f"Evaluation: {state.evaluation or '(none)'}",
+    ]
+    if state.trace:
+        lines.append("Trace:")
+        for event in state.trace:
+            stage = event.get("stage", "event")
+            attempt = event.get("attempt")
+            prefix = f"  [{stage}#{attempt}]" if attempt is not None else f"  [{stage}]"
+            details = {k: v for k, v in event.items() if k not in {"stage", "attempt"}}
+            lines.append(f"{prefix} {json.dumps(details, ensure_ascii=False, default=str)}")
+    return "\n".join(lines)
 
-    # Keep chatting until the user types "exit".
-    while True:
-        user_message = input("You: ")
 
-        if user_message.strip().lower() == "exit":
-            print("Goodbye!")
-            break
+def _format_config(config: NexusConfig) -> str:
+    return "\n".join(
+        [
+            f"model: {config.model}",
+            f"base_url: {config.base_url or '(default openai)'}",
+            f"agent_mode: {config.agent_mode}",
+            f"api_key: {'configured' if config.api_key else 'missing'}",
+            f"db_path: {config.db_path}",
+            f"workspace_dir: {config.workspace_dir}",
+            f"allow_web_fetch: {config.allow_web_fetch}",
+            f"allow_shell: {config.allow_shell}",
+            f"max_retries: {config.max_retries}",
+            f"max_steps: {config.max_steps}",
+            f"max_context_messages: {config.max_context_messages}",
+            f"max_context_tokens: {config.max_context_tokens}",
+            f"timeout_seconds: {config.timeout_seconds}",
+        ]
+    )
 
-        response = brain.handle_message(user_message)
 
-        print(f"NEXUS: {response}\n")
+def handle_slash_command(
+    raw_input: str,
+    brain: Brain,
+    config: NexusConfig,
+) -> tuple[bool, str | None]:
+    stripped = raw_input.strip()
+    if not stripped.startswith("/"):
+        return False, None
+
+    parts = stripped.split(maxsplit=1)
+    command = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    if command == "/help":
+        return True, _HELP_TEXT
+    if command == "/tools":
+        return True, brain.tools.format_for_prompt()
+    if command == "/trace":
+        return True, format_trace(brain.last_state)
+    if command == "/memory":
+        messages = brain.memory.get_messages()
+        notes_count = len(brain.memory.list_notes())
+        lines = [
+            f"Session: {brain.memory.session_id}",
+            f"Messages: {len(messages)}",
+            f"Saved notes: {notes_count}",
+        ]
+        if messages:
+            lines.append("Recent:")
+            for msg in messages[-6:]:
+                lines.append(f"  {msg['role']}: {msg['content'].replace(chr(10), ' ')[:120]}")
+        return True, "\n".join(lines)
+    if command == "/search":
+        if not arg:
+            return True, "Usage: /search <query>"
+        hits = brain.memory.search_messages(arg, all_sessions=True)
+        if not hits:
+            return True, "No matching messages."
+        return True, "\n".join(f"[{h['session_id']}] {h['role']}: {h['content'][:120]}" for h in hits)
+    if command == "/notes":
+        notes = brain.memory.list_notes()
+        if not notes:
+            return True, "No saved notes yet."
+        return True, "\n".join(
+            f"- {n['key']}: {n['content']}" + (f" [{', '.join(n['tags'])}]" if n["tags"] else "")
+            for n in notes
+        )
+    if command == "/export":
+        return True, json.dumps(brain.memory.export_session(), indent=2, ensure_ascii=False)
+    if command == "/clear":
+        brain.memory.clear()
+        return True, f"Cleared messages in session '{brain.memory.session_id}'."
+    if command == "/new":
+        target = arg or f"session-{len(brain.memory.list_sessions()) + 1}"
+        brain.memory.switch_session(target)
+        return True, f"Switched to session '{brain.memory.session_id}'."
+    if command == "/sessions":
+        sessions = brain.memory.list_sessions()
+        lines = [f"* {s}" if s == brain.memory.session_id else f"  {s}" for s in sessions]
+        return True, "\n".join(lines) if lines else "(no sessions)"
+    if command == "/config":
+        return True, _format_config(config)
+    return True, f"Unknown command '{command}'. Type /help for available commands."
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="NEXUS AI Agent CLI & Server")
+    parser.add_argument("--once", metavar="PROMPT", help="Run a single prompt and exit.")
+    parser.add_argument("--session", default="default", help="Session ID (default: 'default').")
+    parser.add_argument("--no-persist", action="store_true", help="Disable SQLite persistence.")
+    parser.add_argument("--trace", action="store_true", help="Print execution trace after responses.")
+    parser.add_argument("--serve", action="store_true", help="Start HTTP API + Web UI server.")
+    parser.add_argument("--host", help="Server bind host (default from NEXUS_HOST).")
+    parser.add_argument("--port", type=int, help="Server bind port (default from NEXUS_PORT).")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    config = load_config()
+
+    if not config.api_key:
+        print(
+            "Error: OPENAI_API_KEY environment variable is not set.\n"
+            "Copy .env.example to .env and add your API key before running NEXUS.",
+            file=sys.stderr,
+        )
+        return 1
+
+    llm_client = OpenAIClient(
+        api_key=config.api_key,
+        model=config.model,
+        base_url=config.base_url,
+        instructions=config.system_prompt,
+        timeout_seconds=config.timeout_seconds,
+    )
+    brain = build_brain(
+        config,
+        llm_client=llm_client,
+        session_id=args.session,
+        persist=not args.no_persist,
+    )
+
+    try:
+        if args.serve:
+            from app.server import create_server
+
+            server = create_server(brain, config, host=args.host, port=args.port)
+            host, port = server.server_address[:2]
+            print(f"NEXUS server running at http://{host}:{port} (model={config.model}, mode={config.agent_mode})")
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                print("\nShutting down...")
+            finally:
+                server.server_close()
+            return 0
+
+        if args.once is not None:
+            response = brain.handle_message(args.once)
+            print(response)
+            if args.trace:
+                print("\n--- TRACE ---")
+                print(format_trace(brain.last_state))
+            return 0
+
+        print(
+            f"NEXUS ready (model={config.model}, mode={config.agent_mode}, session={brain.memory.session_id}). "
+            "Type '/help' or 'exit'.\n"
+        )
+        while True:
+            try:
+                user_message = input("You: ")
+            except (EOFError, KeyboardInterrupt):
+                print("\nGoodbye!")
+                break
+            stripped = user_message.strip()
+            if not stripped:
+                continue
+            if stripped.lower() in {"exit", "quit"}:
+                print("Goodbye!")
+                break
+            handled, output = handle_slash_command(stripped, brain, config)
+            if handled:
+                if output:
+                    print(f"{output}\n")
+                continue
+            response = brain.handle_message(stripped)
+            print(f"NEXUS: {response}\n")
+            if args.trace:
+                print(f"{format_trace(brain.last_state)}\n")
+    finally:
+        brain.memory.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

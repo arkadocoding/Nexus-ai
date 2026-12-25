@@ -68,3 +68,32 @@ def test_recovery_never_allows_retry_after_limit() -> None:
         retry_count=3,
         recoverable=True,
     ) is False
+
+
+def test_should_retry_blocks_duplicate_failure_signature() -> None:
+    """No-progress identical failures must stop retries."""
+    from app.executor import ExecutionRecord
+    from app.recovery import build_failure_signature
+
+    history = [
+        ExecutionRecord(
+            step=1,
+            description="Divide",
+            tool="calculator",
+            arguments={"expression": "1 / 0"},
+            result="Error: division by zero.",
+            success=False,
+        )
+    ]
+    sig = build_failure_signature(history)
+    policy = RecoveryPolicy(max_retries=3)
+
+    allowed, reason = policy.should_retry(
+        retry_count=0,
+        recoverable=True,
+        previous_signatures={sig},
+        current_signature=sig,
+    )
+    assert allowed is False
+    assert "no progress" in reason.lower()
+

@@ -1,65 +1,34 @@
-# NEXUS 🤖
+# NEXUS
 
-NEXUS is a Python AI agent project built iteratively as an experiment in modular AI architecture.
+Production-grade modular Python AI agent with **zero extra runtime bloat** (`openai`, `python-dotenv`, `pytest`).
 
-## Current version
+## Architecture
 
-**V1 — Brain + LLM connection**
+- **Dual-Mode Orchestrator ([`app/brain.py`](app/brain.py))**
+  - **`native` mode**: Low-token OpenAI function-calling loop (`generate_with_tools`) with token usage accounting, retries, and duplicate-failure loop guard.
+  - **`planner` mode**: Structured `PLAN → EXECUTE → OBSERVE → EVALUATE → RECOVER/REPLAN → RESPOND` loop for any `generate(prompt) -> str` LLM backend.
+  - **`auto` mode** (default): Picks `native` when supported, else `planner`.
+- **Multi-Provider LLM Adapter ([`app/llm.py`](app/llm.py))**: Supports OpenAI and any OpenAI-compatible endpoint via `OPENAI_BASE_URL` (OpenRouter, Groq, Ollama, LM Studio, etc.) with token accounting.
+- **Tools ([`app/tools.py`](app/tools.py))**:
+  - `calculator` — Safe AST math (`+`, `-`, `*`, `/`, `//`, `%`, `**`), no `eval()`.
+  - `current_datetime` — UTC / IANA timezone-aware clock.
+  - `memory_notes` — Persistent long-term notes CRUD + search.
+  - `workspace_files` — Sandboxed `list`, `read`, `write`, `replace`, `search`, `delete` (blocks path traversal).
+  - `web_fetch` — SSRF-guarded HTTP(S) GET with HTML→text extraction.
+  - `shell` — Opt-in (`NEXUS_ALLOW_SHELL=true`) workspace-scoped subprocess runner.
+- **Persistent Memory ([`app/memory.py`](app/memory.py))**: SQLite multi-session history, long-term notes, keyword search, export/delete, and token-budget context windowing.
+- **HTTP API + Web UI ([`app/server.py`](app/server.py))**: Zero-dep `ThreadingHTTPServer` serving `/`, `/health`, `/api/chat`, `/api/tools`, `/api/sessions`, and `/api/notes`.
+- **Offline Benchmarks ([`app/benchmark.py`](app/benchmark.py))**: Deterministic agent eval suite (`python -m app.benchmark`).
 
-NEXUS currently:
-- accepts a message from the command line
-- routes it through a modular `Brain`
-- sends it to an OpenAI model
-- returns the model's response
-- keeps the LLM provider behind a small adapter
-
-The next iterations will add memory, tools, planning, and verification.
-
-## Project structure
-
-```text
-nexus-ai/
-├── app/
-│   ├── brain.py       # Core orchestration layer
-│   ├── config.py      # Environment configuration
-│   ├── main.py        # CLI + OpenAI adapter
-│   ├── memory.py      # Future memory system
-│   └── tools.py       # Future tool system
-├── tests/
-│   └── test_brain.py
-├── .env.example
-├── .gitignore
-├── requirements.txt
-└── README.md
-```
-
-## Run locally
-
-1. Install dependencies:
+## Quick Start
 
 ```bash
 pip install -r requirements.txt
+cp .env.example .env  # set OPENAI_API_KEY
 ```
 
-2. Copy `.env.example` to `.env` and add your own `OPENAI_API_KEY`.
-
-3. Start NEXUS:
-
-```bash
-python -m app.main
-```
-
-Type `exit` to quit.
-
-## Roadmap
-
-- [x] Modular Brain
-- [x] OpenAI adapter
-- [x] CLI chat
-- [x] Basic test
-- [ ] Conversation memory
-- [ ] Calculator tool
-- [ ] Tool-selection loop
-- [ ] Verification / self-checking
-- [ ] More tools
-- [ ] Benchmarks and evaluation
+- **Interactive CLI**: `python -m app.main` (`/help`, `/tools`, `/trace`, `/memory`, `/search`, `/notes`, `/export`, `/new`, `/sessions`, `/clear`, `/config`)
+- **Single-shot**: `python -m app.main --once "What is 25 * 17?" --trace`
+- **Web UI + API**: `python -m app.main --serve --port 8000`
+- **Benchmarks**: `PYTHONPATH=. python -m app.benchmark`
+- **Tests**: `PYTHONPATH=. python -m pytest -v`

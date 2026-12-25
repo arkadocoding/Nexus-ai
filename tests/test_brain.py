@@ -406,5 +406,175 @@ def test_agent_state_tracks_normal_response() -> None:
 
     fake_client = FakeLLMClient()
 
-    brain = Brain(
-        ll
+    brain = Brain(llm_client=fake_client)
+
+    response = brain.handle_message("Hello NEXUS")
+
+    assert brain.last_state is not None
+    assert brain.last_state.user_message == "Hello NEXUS"
+    assert brain.last_state.decision == {"tool": None, "arguments": {}}
+    assert brain.last_state.evaluation == "No tool required."
+    assert brain.last_state.final_response == response
+    assert brain.last_state.retry_count == 0
+    assert any(event["stage"] == "plan" for event in brain.last_state.trace)
+    assert any(event["stage"] == "respond" for event in brain.last_state.trace)
+
+
+# =========================================================
+# BOUNDED RECOVERY & REPLANNING TESTS
+# =========================================================
+
+
+class ScriptedLLMClient:
+    """Returns scripted responses for sequential planning/replanning/response calls."""
+
+    def __init__(self, responses: list[str]) -> None:
+        self._responses = list(responses)
+        self.calls: list[str] = []
+
+    def generate(self, message: str) -> str:
+        self.calls.append(message)
+        if not self._responses:
+            raise AssertionError("Unexpected extra LLM call.")
+        return self._responses.pop(0)
+
+
+def test_brain_recovers_after_failed_plan() -> None:
+    """Brain should replan and succeed after a recoverable tool failure."""
+    client = ScriptedLLMClient(
+        [
+            # Initial plan: bad expression (unsupported characters)
+            '{"steps": [{"description": "Bad calc", "tool": "calculator", "arguments": {"expression": "10 * abc"}}]}',
+            # Replan: fixed valid expression
+            '{"steps": [{"description": "Fixed calc", "tool": "calculator", "arguments": {"expression": "10 * 5"}}]}',
+            # Final response
+            "The result is 50.",
+        ]
+    )
+
+    brain = Brain(llm_client=client, max_retries=2)
+    response = brain.handle_message("Multiply 10 by 5")
+
+    assert response == "The result is 50."
+    assert brain.last_state is not None
+    assert brain.last_state.retry_count == 1
+    assert len(brain.last_state.attempts) == 2
+    assert brain.last_state.attempts[0]["success"] is False
+    assert brain.last_state.attempts[1]["success"] is True
+    assert brain.last_state.observation == "50"
+    assert any(event["stage"] == "replan" for event in brain.last_state.trace)
+
+
+def test_brain_stops_on_duplicate_failure_loop() -> None:
+    """Brain must stop retrying when a replan repeats the exact same failing call."""
+    bad_plan = (
+        '{"steps": [{"description": "Same bad calc", '
+        '"tool": "calculator", "arguments": {"expression": "10 / 0"}}]}'
+    )
+    client = ScriptedLLMClient(
+        [
+            bad_plan,  # initial plan
+            bad_plan,  # identical failing replan
+            "Division by zero is not allowed.",
+        ]
+    )
+
+    brain = Brain(llm_client=client, max_retries=3)
+    response = brain.handle_message("Divide 10 by 0")
+
+    assert "Division by zero" in response
+    assert brain.last_state is not None
+    assert brain.last_state.retry_count == 1
+    assert len(brain.last_state.attempts) == 2
+    assert any(
+        event["stage"] == "recovery_check"
+        and event["allowed"] is False
+        and "no progress" in event["reason"].lower()
+        for event in brain.last_state.trace
+    )
+
+
+def test_brain_respects_max_retries_limit() -> None:
+    """Brain must never exceed configured max_retries."""
+    client = ScriptedLLMClient(
+        [
+            '{"steps": [{"description": "Try 1", "tool": "calculator", "arguments": {"expression": "1 / 0"}}]}',
+            '{"steps": [{"description": "Try 2", "tool": "calculator", "arguments": {"expression": "2 / 0"}}]}',
+            '{"steps": [{"description": "Try 3", "tool": "calculator", "arguments": {"expression": "3 / 0"}}]}',
+            "Could not complete the calculation.",
+        ]
+    )
+
+    brain = Brain(llm_client=client, max_retries=2)
+    response = brain.handle_message("Divide by zero")
+
+    assert "Could not complete" in response
+    assert brain.last_state is not None
+    assert brain.last_state.retry_count == 2
+    assert len(brain.last_state.attempts) == 3
+
+
+def test_brain_does_not_retry_non_recoverable_access_denied(tmp_path) -> None:
+    """Security boundary errors (access_denied) must never trigger retries."""
+    from app.tools import create_default_registry
+
+    registry = create_default_registry(workspace_dir=tmp_path)
+    client = ScriptedLLMClient(
+        [
+            '{"steps": [{"description": "Escape workspace", "tool": "workspace_files", "arguments": {"action": "read", "path": "../secret.txt"}}]}',
+            "Access to that file path was denied.",
+        ]
+    )
+
+    brain = Brain(llm_client=client, tool_registry=registry, max_retries=2)
+    response = brain.handle_message("Read ../secret.txt")
+
+    assert "denied" in response.lower()
+    assert brain.last_state is not None
+    assert brain.last_state.retry_count == 0
+    assert len(brain.last_state.attempts) == 1
+    assert brain.last_state.attempts[0]["error_type"] == "access_denied"
+
+
+def test_brain_stops_when_replanner_falls_back_to_no_tool() -> None:
+    """If replan returns a no-tool fallback, Brain explains failure instead of faking success."""
+    client = ScriptedLLMClient(
+        [
+            '{"steps": [{"description": "Bad expr", "tool": "calculator", "arguments": {"expression": "10 / 0"}}]}',
+            '{"steps": [{"description": "Explain inability", "tool": null, "arguments": {}}]}',
+            "I cannot divide by zero.",
+        ]
+    )
+
+    brain = Brain(llm_client=client, max_retries=2)
+    response = brain.handle_message("Calculate 10 / 0")
+
+    assert "cannot divide by zero" in response.lower()
+    assert brain.last_state is not None
+    assert brain.last_state.retry_count == 1
+    assert len(brain.last_state.attempts) == 1
+    assert brain.last_state.attempts[0]["success"] is False
+
+
+def test_brain_passes_notes_and_prior_context_to_planner() -> None:
+    """Planner should receive prior conversation turns and relevant saved notes."""
+    memory = Memory()
+    memory.save_note("tax_rate", "Sales tax rate is 18%", tags=["finance"])
+
+    client = ScriptedLLMClient(
+        [
+            '{"steps": [{"description": "Reply directly", "tool": null, "arguments": {}}]}',
+            "Noted! I will remember that.",
+            '{"steps": [{"description": "Multiply by tax", "tool": "calculator", "arguments": {"expression": "100 * 1.18"}}]}',
+            "With 18% tax, the total is 118.",
+        ]
+    )
+
+    brain = Brain(llm_client=client, memory=memory)
+    brain.handle_message("My subtotal is 100.")
+    response = brain.handle_message("What is my total with tax_rate?")
+
+    assert "118" in response
+    second_planner_prompt = client.calls[2]
+    assert "My subtotal is 100." in second_planner_prompt
+    assert "Sales tax rate is 18%" in second_planner_prompt

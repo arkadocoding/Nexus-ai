@@ -19,3 +19,9 @@ ENV/
 .DS_Store
 .vscode/
 .idea/
+
+# Local NEXUS runtime data
+.nexus/
+workspace/
+*.db
+*.sqlite*

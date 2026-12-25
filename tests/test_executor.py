@@ -274,3 +274,35 @@ def test_executor_handles_no_tool_step() -> None:
         history[0].tool
         is None
   )
+
+
+def test_executor_records_duration_and_validates_arguments() -> None:
+    executor = Executor(create_registry())
+    plan = [
+        PlanStep(
+            description="Missing required argument",
+            tool="calculator",
+            arguments={},
+        )
+    ]
+    history = executor.execute_plan(plan)
+    assert len(history) == 1
+    assert history[0].success is False
+    assert history[0].error_type == "invalid_arguments"
+    assert history[0].duration_ms >= 0.0
+
+
+def test_executor_enforces_max_steps_limit() -> None:
+    executor = Executor(create_registry(), max_steps=2)
+    plan = [
+        PlanStep(description="1", tool="calculator", arguments={"expression": "1 + 1"}),
+        PlanStep(description="2", tool="calculator", arguments={"expression": "2 + 2"}),
+        PlanStep(description="3", tool="calculator", arguments={"expression": "3 + 3"}),
+    ]
+    history = executor.execute_plan(plan)
+    assert len(history) == 3
+    assert history[0].success is True
+    assert history[1].success is True
+    assert history[2].success is False
+    assert history[2].error_type == "max_steps_exceeded"
+
