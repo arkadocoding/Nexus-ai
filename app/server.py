@@ -83,13 +83,40 @@ _WEB_UI_HTML = """<!doctype html>
 <main>
   <div id="chat"></div>
   <form id="form">
-    <input id="prompt" placeholder="Ask NEXUS anything..." autocomplete="off" />
+    <button type="button" class="ghost" id="mic" title="Voice input">&#127908;</button>
+    <button type="button" class="ghost" id="tts" title="Toggle voice replies">&#128264; Off</button>
+    <input id="prompt" placeholder="Ask NEXUS / JARVIS anything..." autocomplete="off" />
     <button type="submit" id="send">Send</button>
   </form>
 </main>
 <script>
 let currentSession = "default";
+let voiceOut = false;
 const chatEl = document.getElementById("chat");
+
+document.getElementById("tts").onclick = () => {
+  voiceOut = !voiceOut;
+  document.getElementById("tts").textContent = voiceOut ? "Voice: On" : "Voice: Off";
+};
+
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (SpeechRec) {
+  const rec = new SpeechRec();
+  rec.lang = "en-US";
+  rec.onresult = (e) => {
+    document.getElementById("prompt").value = e.results[0][0].transcript;
+    document.getElementById("form").requestSubmit();
+  };
+  document.getElementById("mic").onclick = () => rec.start();
+} else {
+  document.getElementById("mic").style.display = "none";
+}
+
+function speakText(text) {
+  if (!voiceOut || !window.speechSynthesis || !text) return;
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+}
 
 async function j(url, opts) {
   const r = await fetch(url, opts);
@@ -182,6 +209,7 @@ document.getElementById("form").onsubmit = async (e) => {
         } else if (ev === "done") {
           botDiv.remove();
           addMsg("assistant", payload.response || "(empty)", payload);
+          speakText(payload.response || "");
         }
       }
     }
@@ -280,6 +308,14 @@ def create_server(
                 with lock:
                     notes = brain.memory.list_notes()
                 self._send_json({"notes": notes})
+                return
+
+            if path == "/api/briefing":
+                from app.voice import build_briefing
+
+                with lock:
+                    briefing = build_briefing(brain)
+                self._send_json(briefing)
                 return
 
             self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)

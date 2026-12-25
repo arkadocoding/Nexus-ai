@@ -241,3 +241,38 @@ def test_presets_and_streaming_sse(monkeypatch, tmp_path) -> None:
         server.server_close()
         brain.memory.close()
 
+
+def test_jarvis_preset_system_status_and_briefing(monkeypatch, tmp_path) -> None:
+    from app.main import build_brain
+    from app.voice import build_briefing
+
+    monkeypatch.setenv("NEXUS_DB_PATH", str(tmp_path / "j.db"))
+    monkeypatch.setenv("NEXUS_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    config = load_config(load_env_file=False)
+
+    brain = build_brain(config, llm_client=FakeNativeLLM([]), preset="jarvis")
+    assert brain.tools.get("system_status") is not None
+    assert brain.tools.get("shell") is not None
+    assert brain.tools.get("web_fetch") is not None
+
+    status = json.loads(brain.tools.get("system_status").execute())
+    assert "os" in status and "disk_gb" in status
+
+    briefing = build_briefing(brain)
+    assert "sir" in briefing["greeting"].lower()
+    assert briefing["tools_count"] >= 6
+
+    server = create_server(brain, config, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        data = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/briefing").read())
+        assert "greeting" in data and "system" in data
+    finally:
+        server.shutdown()
+        server.server_close()
+        brain.memory.close()
+
+

@@ -580,6 +580,59 @@ class ShellTool(Tool):
         return json.dumps(payload)
 
 
+class SystemStatusTool(Tool):
+    """Returns live host OS, CPU, memory, and disk diagnostics using Python stdlib."""
+
+    name = "system_status"
+    description = "Returns live system diagnostics: OS, CPU cores, memory usage, disk usage, and uptime."
+    parameters = {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": False,
+    }
+
+    def execute(self) -> str:
+        import os
+        import platform
+        import shutil
+
+        disk = shutil.disk_usage(".")
+        mem_info: dict[str, int] = {}
+        try:
+            with open("/proc/meminfo", encoding="utf-8") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[0].rstrip(":") in {"MemTotal", "MemAvailable"}:
+                        mem_info[parts[0].rstrip(":")] = int(parts[1]) // 1024  # MB
+        except OSError:
+            pass
+
+        load_avg = None
+        if hasattr(os, "getloadavg"):
+            try:
+                load_avg = [round(x, 2) for x in os.getloadavg()]
+            except OSError:
+                load_avg = None
+
+        return json.dumps(
+            {
+                "os": platform.system(),
+                "release": platform.release(),
+                "machine": platform.machine(),
+                "python": platform.python_version(),
+                "cpu_cores": os.cpu_count(),
+                "load_avg": load_avg,
+                "memory_mb": mem_info or None,
+                "disk_gb": {
+                    "total": round(disk.total / (1024**3), 2),
+                    "used": round(disk.used / (1024**3), 2),
+                    "free": round(disk.free / (1024**3), 2),
+                },
+            }
+        )
+
+
 class ToolRegistry:
     """Registry containing NEXUS tools."""
 
@@ -622,6 +675,7 @@ def create_default_registry(
     registry = ToolRegistry()
     registry.register(CalculatorTool())
     registry.register(DateTimeTool())
+    registry.register(SystemStatusTool())
     if memory is not None:
         registry.register(NotesTool(memory))
     if workspace_dir is not None:

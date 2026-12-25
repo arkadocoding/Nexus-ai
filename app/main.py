@@ -201,7 +201,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="NEXUS AI Agent CLI & Server")
     parser.add_argument("--once", metavar="PROMPT", help="Run a single prompt and exit.")
     parser.add_argument("--session", default="default", help="Session ID (default: 'default').")
-    parser.add_argument("--preset", default="default", help="Workflow preset (default, research, coder, tutor, notes).")
+    parser.add_argument("--preset", default="default", help="Workflow preset (default, research, coder, tutor, notes, jarvis).")
+    parser.add_argument("--voice", action="store_true", help="Speak responses using local TTS if available.")
+    parser.add_argument("--briefing", action="store_true", help="Print a JARVIS system briefing on startup.")
     parser.add_argument("--no-stream", action="store_true", help="Disable live token streaming in CLI.")
     parser.add_argument("--no-persist", action="store_true", help="Disable SQLite persistence.")
     parser.add_argument("--trace", action="store_true", help="Print execution trace after responses.")
@@ -262,6 +264,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.once is not None:
             response = brain.handle_message(args.once)
             print(response)
+            if args.voice:
+                from app.voice import speak
+
+                speak(response)
             if args.trace:
                 print("\n--- TRACE ---")
                 print(format_trace(brain.last_state))
@@ -271,6 +277,14 @@ def main(argv: list[str] | None = None) -> int:
             f"NEXUS ready (model={config.model}, preset={chosen_preset.name}, session={brain.memory.session_id}). "
             "Type '/help' or 'exit'.\n"
         )
+        if args.briefing or args.preset == "jarvis":
+            from app.voice import build_briefing, speak
+
+            greeting = build_briefing(brain)["greeting"]
+            print(f"NEXUS: {greeting}\n")
+            if args.voice:
+                speak(greeting)
+
         while True:
             try:
                 user_message = input("You: ")
@@ -305,6 +319,11 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 response = brain.handle_message(stripped)
                 print(f"NEXUS: {response}\n")
+
+            if args.voice:
+                from app.voice import speak
+
+                speak(response)
 
             if args.trace:
                 print(f"{format_trace(brain.last_state)}\n")
